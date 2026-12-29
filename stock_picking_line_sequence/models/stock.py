@@ -21,38 +21,25 @@ class StockMove(models.Model):
         store=True,
     )
 
-    @api.model
-    def create(self, values):
-        move = super(StockMove, self).create(values)
+    @api.model_create_multi
+    def create(self, vals_list):
+        moves = super().create(vals_list)
         # We do not reset the sequence if we are copying a complete picking
         # or creating a backorder
         if not self.env.context.get("keep_line_sequence", False):
-            move.picking_id._reset_sequence()
-        return move
+            moves.picking_id._reset_sequence()
+        return moves
 
 
 class StockMoveLine(models.Model):
     _inherit = "stock.move.line"
 
     def _get_aggregated_product_quantities(self, **kwargs):
-        def get_aggregated_properties(move_line=False, move=False):
-            move = move or move_line.move_id
-            uom = move.product_uom or move_line.product_uom_id
-            name = move.product_id.display_name
-            description = move.description_picking
-            if description == name or description == move.product_id.name:
-                description = False
-            product = move.product_id
-            line_key = (
-                f"{product.id}_{product.display_name}_" f'{description or ""}_{uom.id}'
-            )
-            return line_key
-
         aggregated_move_lines = super(
             StockMoveLine, self
         )._get_aggregated_product_quantities(**kwargs)
         for move_line in self:
-            line_key = get_aggregated_properties(move_line=move_line)
+            line_key = self._get_aggregated_properties(move_line=move_line)["line_key"]
             sequence2 = move_line.move_id.sequence2
             if line_key in aggregated_move_lines:
                 aggregated_move_lines[line_key]["sequence2"] = sequence2
@@ -81,13 +68,17 @@ class StockPicking(models.Model):
     )
 
     def _reset_sequence(self):
+        """Number the moves 1, 2, 3... in their (sequence, id) order and only
+        write the numbers that change."""
         for rec in self:
-            current_sequence = 1
-            for line in rec.move_ids_without_package:
-                # Check if the record ID is an integer (real ID) or a string (virtual ID)
-                if isinstance(line.id, int):
-                    line.sequence = current_sequence
-                    current_sequence += 1
+            # Skip virtual records, they have no id to sort by yet
+            moves = rec.move_ids_without_package.filtered(
+                lambda m: isinstance(m.id, int)
+            )
+            sorted_moves = moves.sorted(lambda m: (m.sequence, m.id))
+            for sequence, move in enumerate(sorted_moves, start=1):
+                if move.sequence != sequence:
+                    move.sequence = sequence
 
     def copy(self, default=None):
         return super(StockPicking, self.with_context(keep_line_sequence=True)).copy(
